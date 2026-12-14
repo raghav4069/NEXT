@@ -1,69 +1,118 @@
+
 name: Build Oxygen Experience APK
 
 on:
   workflow_dispatch:
   push:
-    branches: [main, master]
-    tags: ['v*']
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
 
 jobs:
   build:
+    name: Build Android APK
     runs-on: ubuntu-latest
-    env:
-      ANDROID_HOME: /usr/local/lib/android/sdk
-      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
 
     steps:
-      - name: Checkout
+      # 1. Checkout repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
+      # 2. Install Java 17
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
-      - name: Set up Gradle 8.9
+      # 3. Configure Gradle
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.9'
+          gradle-version: "8.9"
 
-      # GitHub-hosted Ubuntu runners already include the Android SDK.
-      # Avoid android-actions/setup-android@v3 here: its sdkmanager "tools"
-      # call fails because that legacy package is no longer in the SDK repo.
-      - name: Locate Android SDK tools
-        shell: bash
-        run: |
-          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-          test -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" || {
-            echo "Android SDK command-line tools were not found at $ANDROID_HOME"
-            find /usr/local/lib/android/sdk/cmdline-tools -maxdepth 3 -name sdkmanager -print || true
-            exit 1
-          }
+      # 4. Configure Android SDK
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Accept SDK licenses and install required packages
+      # 5. Accept licenses and install SDK packages
+      - name: Install Android SDK packages
         shell: bash
         run: |
           set +o pipefail
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+
+          yes | sdkmanager --licenses
+
+          set -o pipefail
+
+          sdkmanager \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
 
-      - name: Build debug APK
-        run: gradle assembleDebug --no-daemon
+      # 6. Find Android project automatically
+      - name: Locate Android project
+        shell: bash
+        run: |
+          if [ -f "settings.gradle.kts" ] || [ -f "settings.gradle" ]; then
+            PROJECT_DIR="."
+          elif [ -f "OxygenExperience/settings.gradle.kts" ] || [ -f "OxygenExperience/settings.gradle" ]; then
+            PROJECT_DIR="OxygenExperience"
+          else
+            echo "Android project not found!"
+            find . -maxdepth 5 -name "settings.gradle*" -print
+            exit 1
+          fi
 
+          echo "PROJECT_DIR=$PROJECT_DIR" >> "$GITHUB_ENV"
+          echo "Project found: $PROJECT_DIR"
+
+      # 7. Build APK
+      - name: Build debug APK
+        shell: bash
+        run: |
+          cd "$PROJECT_DIR"
+
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            ./gradlew :app:assembleDebug --no-daemon
+          else
+            gradle :app:assembleDebug --no-daemon
+          fi
+
+      # 8. Verify APK
+      - name: Verify APK
+        shell: bash
+        run: |
+          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ ! -f "$APK" ]; then
+            echo "APK was not generated!"
+            exit 1
+          fi
+
+          echo "APK successfully generated!"
+          ls -lh "$APK"
+
+      # 9. Upload APK
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: oxygen-experience-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: Oxygen-Experience-APK
+          path: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+          retention-days: 30
 
+      # 10. Create GitHub Release for version tags
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: app/build/outputs/apk/debug/app-debug.apk
+          files: ${{ env.PROJECT_DIR }}/app/build/outputs/apk/debug/app-debug.apk
+          name: Oxygen Experience ${{ github.ref_name }}
+          generate_release_notes: true
